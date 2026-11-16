@@ -78,8 +78,8 @@ The table summarises what each family of methods provides in the settings report
 
 Aequa trains two neural potentials and turns them into a velocity–stress pair $(v, m)$ by parameter-free differential layers:
 
-* **Velocity:** $v = \operatorname{curl}\psi$, with $\psi = \psi_D + \phi^2 N_\theta$. Here $\psi_D$ is a transfinite lift of the boundary data and $\phi$ a distance function, so $\operatorname{div} v = 0$ and $v = v_D$ on the boundary *exactly*.
-* **Stress:** $m$ is built from an Airy stress potential plus a particular solution, so $\operatorname{div} m + f = 0$ holds *exactly*.
+* **Velocity:** $v = \mathrm{curl}\,\psi$, with $\psi = \psi_D + \phi^2 N_\theta$. Here $\psi_D$ is a transfinite lift of the boundary data and $\phi$ a distance function, so $\mathrm{div}\, v = 0$ and $v = v_D$ on the boundary *exactly*.
+* **Stress:** $m$ is built from an Airy stress potential plus a particular solution, so $\mathrm{div}\, m + f = 0$ holds *exactly*.
 
 Every law is written through a convex potential $F$ of the shear rate $\dot\gamma$. The loss is the primal-dual gap
 
@@ -342,7 +342,7 @@ Boundary data are imposed exactly. Net flux must be zero (incompressibility); Ae
 
 `res.summary()` prints the theorem that applies to the trained network and labels every number:
 
-* **[exact]** holds for every weight value, by construction: $\operatorname{div} v = 0$, $v = v_D$, equilibrium of the stress, corner exponents above their floors.
+* **[exact]** holds for every weight value, by construction: $\mathrm{div}\, v = 0$, $v = v_D$, equilibrium of the stress, corner exponents above their floors.
 * **[quadrature]** the gap $G$ by a deterministic rule with exact polygon and circle geometry, positive weights, geometric grading into corners and an analytic tail bound. The value used is fine + |fine − coarse| + tails. This is a converged quadrature, not an interval enclosure.
 * **[sampled]** $\theta$ (inertial problems only), from network values on a grid with a Lipschitz safety margin.
 
