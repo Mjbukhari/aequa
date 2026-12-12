@@ -127,6 +127,9 @@ class Result:
                 else:
                     L.append("  STATUS       : NOT certified (theta >= 2): the energy method does not apply; the "
                              "preconditioned check (Sec. 19) is not implemented")
+        if getattr(self, 'inertia', None):
+            from .inertia import inertia_summary
+            L.append(inertia_summary(self))
         return "\n".join(L)
 
     def __call__(self, x, y):
@@ -136,14 +139,16 @@ class Result:
 
 def solve(domain, law, bcs, rho=0.0, iters=4000, width=48, depth=4, batch=None, lr=3e-3, lbfgs=300,
           theta=True, lam=0.0, s0=0.1, theta_target=0.1, verbose=True, seed=0, warm_start=None, h=None,
-          device='auto', precision='auto', lbfgs_points=None):
+          device='auto', precision='auto', lbfgs_points=None, inertia=True):
     """Train a gap-certified network for steady generalised-Newtonian flow and certify it.
     s0: tube width in units of U/L (only used for floorless shear-thinning laws and for theta).
     device: 'auto' (GPU if PyTorch sees one, else CPU), 'cuda' or 'cpu'.
     precision: training precision; 'auto' = float32 on a GPU, float64 on the CPU; 'mixed' or 'double'
                to force it. The certificate is always computed in float64, whatever the training precision.
     batch: training points per Adam step; default 1536 on the CPU, 4096 on a GPU.
-    lbfgs_points: size of the fixed L-BFGS sample set (default 8*batch)."""
+    lbfgs_points: size of the fixed L-BFGS sample set (default 8*batch).
+    inertia: with rho > 0, also evaluate the constitutive residual and the certificates beyond theta < 1
+             (hybrid bound for theta < 2, Oseen inf-sup estimate and Kantorovich ball); see inertia.py."""
     domain.set_bc(bcs)
     S = Solver(domain, law, rho=rho, width=width, depth=depth, seed=seed, device=device, precision=precision)
     if batch is None: batch = 4096 if S.device.type == 'cuda' else 1536
@@ -155,5 +160,8 @@ def solve(domain, law, bcs, rho=0.0, iters=4000, width=48, depth=4, batch=None, 
     gap = S.certify_gap(h=h)
     th = theta_bound(S, lam=lam, s=s0*S.Us/S.Ls, target=theta_target, verbose=verbose) if (theta and rho > 0 and law.p > 1 and not S.jump_vertices) else None
     res = Result(S, gap, th, lam, s0)
+    if inertia and rho > 0 and law.p > 1 and not S.jump_vertices:
+        from .inertia import certify_inertia
+        certify_inertia(res, verbose=False)
     if verbose: print(res.summary())
     return res

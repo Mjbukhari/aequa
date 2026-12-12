@@ -302,20 +302,45 @@ class Solver(nn.Module):
         return self._band_areas[key]
 
     # ---------------------------------------------------------------- training
-    def train(self, iters=3000, n=2048, lr=2e-3, verbose=200, lbfgs=0, lbfgs_points=None):
+    # parameter groups: the primal (velocity) and dual (stress) halves of the network pair
+    PRIMAL_KEYS = ('net_psi', 'loc_psi', 'corner_psi', 'corner_lam', 'holes')
+    DUAL_KEYS = ('net_chi', 'loc_chi', 'poly', 'michell', 'corner_chi', 'corner_beta')
+
+    def param_group(self, which):
+        """'primal', 'dual' or 'all': the parameters of the velocity half, the stress half, or both
+        (plus any extra modules registered by extensions under self.extra)"""
+        if which == 'all': return list(self.parameters())
+        keys = self.PRIMAL_KEYS if which == 'primal' else self.DUAL_KEYS
+        return [p for name, p in self.named_parameters() if name.split('.')[0] in keys]
+
+    def loss_terms(self, X, w, f):
+        """training objective: the gap, plus any extra terms registered in self.extra_losses
+        (callables (solver, X, w, fields) -> scalar; e.g. a data misfit for inverse problems).
+        Extra terms change only the training objective, never the certificate."""
+        loss = (w*f['gap']).sum() if 'gap' in f else 0.0
+        for fn in getattr(self, 'extra_losses', ()):
+            loss = loss + fn(self, X, w, f)
+        return loss
+
+    def train(self, iters=3000, n=2048, lr=2e-3, verbose=200, lbfgs=0, lbfgs_points=None, params='all',
+              need_dual=True):
         """Adam on fresh samples, then (optionally) L-BFGS on one fixed sample set of lbfgs_points
         points (default 8n). Runs on self.device in self.train_dtype; the parameters are returned to
         float64 at the end, so everything after training (certificate, evaluation) is float64.
-        A step whose loss or gradient is not finite is skipped (counted in self.skipped_steps)."""
+        A step whose loss or gradient is not finite is skipped (counted in self.skipped_steps).
+        params: 'all', 'primal', 'dual' or an explicit list (the others are left unchanged).
+        need_dual: False trains on the extra losses alone (velocity fitting, no stress evaluated)."""
         self._place(self.train_dtype)
-        params = list(self.parameters())
+        params = self.param_group(params) if isinstance(params, str) else list(params)
+        if iters <= 0 and not lbfgs:
+            self._place(DT); return self
         opt = torch.optim.Adam(params, lr=lr)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters, eta_min=lr*0.02)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, max(iters, 1), eta_min=lr*0.02)
         t0 = time.time()
         for it in range(iters):
             X, w = self.sample(n); X.requires_grad_(True)
-            f = self.fields(X, smooth=self.smooth)
-            loss = (w*f['gap']).sum()
+            f = self.fields(X, smooth=self.smooth, need_dual=need_dual)
+            loss = self.loss_terms(X, w, f)
             opt.zero_grad(set_to_none=True); loss.backward()
             gnorm = torch.nn.utils.clip_grad_norm_(params, float('inf'))
             lv, gv = torch.stack([loss.detach(), gnorm.detach().to(loss.dtype)]).tolist()   # one device sync
@@ -331,7 +356,9 @@ class Solver(nn.Module):
             opt2 = torch.optim.LBFGS(params, lr=0.5, max_iter=lbfgs, history_size=50,
                                      line_search_fn='strong_wolfe')
             def closure():
-                opt2.zero_grad(); l = (wL*self.fields(X, smooth=self.smooth)['gap']).sum(); l.backward(); return l
+                opt2.zero_grad()
+                l = self.loss_terms(X, wL, self.fields(X, smooth=self.smooth, need_dual=need_dual)); l.backward()
+                return l
             opt2.step(closure)
             if verbose:
                 print(f"  L-BFGS: gap(MC, fixed set) {float(closure().detach()):.4e}   [{time.time()-t0:.0f}s]", flush=True)
