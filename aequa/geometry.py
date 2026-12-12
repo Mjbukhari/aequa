@@ -588,3 +588,161 @@ def powerlaw_profile(y0, y1, mean_speed, n, coord='y'):
     if coord == 'y':
         return lambda x, y: umax*(1 - np.clip(np.abs(y - yc)/h, 0, 1)**m)
     return lambda x, y: umax*(1 - np.clip(np.abs(x - yc)/h, 0, 1)**m)
+
+
+# ----------------------------------------------------------------- more geometries (corner-aware)
+def rounded_polygon_loop(vertices, tags, radius, which='reentrant', hole=False):
+    """polygon loop (counter-clockwise vertices, one tag per edge) with chosen vertices replaced by exact
+    circular fillets of the given radius, tangent to both edges (the arc carries the tag of the incoming
+    edge). which: 'reentrant' (fluid angle > pi; removes the stress singularities), 'all', or a list of
+    vertex indices, or a dict {vertex index: radius}. A fillet turns a singular corner (stress ~ r^(z-1)) into a smooth wall."""
+    V = np.asarray(vertices, float); n = len(V)
+    if isinstance(tags, str): tags = [tags]*n
+    if np.sum(V[:, 0]*np.roll(V[:, 1], -1) - np.roll(V[:, 0], -1)*V[:, 1]) < 0:
+        raise ValueError("rounded_polygon_loop: give the vertices counter-clockwise")
+    side = -1 if hole else 1
+    def fluid_angle(k):
+        dA, dB = V[k] - V[k - 1], V[(k + 1) % n] - V[k]
+        turn = math.atan2(dA[0]*dB[1] - dA[1]*dB[0], dA @ dB)
+        return math.pi - turn if side > 0 else math.pi + turn
+    if isinstance(which, dict): rad = {k % n: r for k, r in which.items()}
+    elif which == 'reentrant': rad = {k: radius for k in range(n) if fluid_angle(k) > math.pi + 1e-9}
+    elif which == 'all': rad = {k: radius for k in range(n)}
+    else: rad = {k % n: radius for k in which}
+    cut = {}
+    for k, radius in rad.items():
+        P, A, B = V[k], V[k - 1], V[(k + 1) % n]
+        u = (A - P)/np.linalg.norm(A - P); w = (B - P)/np.linalg.norm(B - P)
+        half = 0.5*math.acos(float(np.clip(u @ w, -1, 1)))
+        d = radius/math.tan(half)
+        T1, T2 = P + d*u, P + d*w
+        C = P + (u + w)/np.linalg.norm(u + w)*radius/math.sin(half)
+        a1 = math.atan2(T1[1] - C[1], T1[0] - C[0]); a2 = math.atan2(T2[1] - C[1], T2[0] - C[0])
+        da = (a2 - a1 + math.pi) % (2*math.pi) - math.pi
+        cut[k] = (T1, T2, C, a1, da)
+    pieces = []
+    for k in range(n):
+        a = cut[k][1] if k in cut else V[k]
+        kb = (k + 1) % n
+        b = cut[kb][0] if kb in cut else V[kb]
+        if np.linalg.norm(b - a) < 1e-12 or ((b - a) @ (V[kb] - V[k])) <= 0:
+            raise ValueError(f"fillet radius too large for edge {k}")
+        pieces.append(Segment(a, b, tags[k], side))
+        if kb in cut:
+            T1, T2, C, a1, da = cut[kb]; R = rad[kb]
+            fn = (lambda C, a1, da, R: (lambda p: (C[0] + R*np.cos(a1 + da*p), C[1] + R*np.sin(a1 + da*p))))(C, a1, da, R)
+            pieces.append(Curve(fn, 0.0, 1.0, tags[k], side=side))
+    return pieces
+
+
+def polygon_domain(vertices, tags, holes=(), round_radius=0.0, round_which='reentrant'):
+    """any polygonal domain (counter-clockwise vertices, one tag per edge), optionally with filleted corners"""
+    if round_radius > 0:
+        return Domain(rounded_polygon_loop(vertices, tags, round_radius, round_which), None, holes)
+    return Domain(vertices, tags, holes)
+
+
+def _polydom(V, T, obstacles, round_radius):
+    return polygon_domain(V, T, obstacles, round_radius)
+
+
+def contraction_rounded(L_up, H_up, L_dn, H_dn, radius, obstacles=(), inlet='inlet', outlet='outlet', wall='wall'):
+    """planar sudden contraction with the two re-entrant lip corners rounded to the given radius"""
+    V = [(-L_up, -H_up), (0, -H_up), (0, -H_dn), (L_dn, -H_dn), (L_dn, H_dn), (0, H_dn), (0, H_up), (-L_up, H_up)]
+    return _polydom(V, [wall, wall, wall, outlet, wall, wall, wall, inlet], obstacles, radius)
+
+
+def forward_step(L_up, H, L_dn, h_step, obstacles=(), inlet='inlet', outlet='outlet', wall='wall', round_radius=0.0):
+    """forward-facing step: full height [0, H] for x < 0, [h_step, H] for x > 0"""
+    V = [(-L_up, 0), (0, 0), (0, h_step), (L_dn, h_step), (L_dn, H), (-L_up, H)]
+    return _polydom(V, [wall, wall, wall, outlet, wall, inlet], obstacles, round_radius)
+
+
+def stenosis(L_up, H, L_throat, h_throat, L_dn, obstacles=(), inlet='inlet', outlet='outlet', wall='wall',
+             round_radius=0.0):
+    """abrupt contraction-expansion (symmetric constriction): height 2H, throat height 2 h_throat of length L_throat"""
+    a, b = 0.0, L_throat
+    V = [(-L_up, -H), (a, -H), (a, -h_throat), (b, -h_throat), (b, -H), (b + L_dn, -H),
+         (b + L_dn, H), (b, H), (b, h_throat), (a, h_throat), (a, H), (-L_up, H)]
+    T = [wall, wall, wall, wall, wall, outlet, wall, wall, wall, wall, wall, inlet]
+    return _polydom(V, T, obstacles, round_radius)
+
+
+def smooth_stenosis(length, H, depth, width, x0=0.0, obstacles=(), inlet='inlet', outlet='outlet', wall='wall'):
+    """channel of half-height H with a smooth (Gaussian) constriction of the given depth and width
+    at mid-length on both walls: no corners at all"""
+    xc = x0 + 0.5*length
+    top = lambda x: H - depth*np.exp(-((np.asarray(x) - xc)/width)**2)
+    return wavy_channel(length, top, lambda x: -top(x), x0, obstacles, inlet, outlet, wall, wall)
+
+
+def bend(L_in, L_out, W, obstacles=(), inlet='inlet', outlet='outlet', wall='wall', inner_radius=0.0, outer_radius=0.0):
+    """90-degree channel bend of width W: inlet arm along -x (flow in +x), outlet arm along +y.
+    The inner corner is re-entrant (270 degrees, singular stress) unless inner_radius > 0;
+    outer_radius > 0 rounds the outer 90-degree corner"""
+    V = [(-L_in, 0), (W, 0), (W, W + L_out), (0, W + L_out), (0, W), (-L_in, W)]
+    T = [wall, wall, outlet, wall, wall, inlet]
+    radii = {k: r for k, r in ((4, inner_radius), (1, outer_radius)) if r > 0}
+    if radii: return Domain(rounded_polygon_loop(V, T, 0.0, radii), None, obstacles)
+    return Domain(V, T, obstacles)
+
+
+def hopper(W_top, W_out, height, L_out=0.0, obstacles=(), inlet='inlet', outlet='outlet', wall='wall',
+           round_radius=0.0):
+    """converging hopper / wedge die: inlet of width W_top at y = height, straight walls converging to an
+    orifice of width W_out at y = 0, then an optional straight outlet section of length L_out.
+    (Granular silos, extrusion dies; the half-angle is atan((W_top - W_out)/(2 height)).)"""
+    a, b = W_top/2, W_out/2
+    if L_out > 0:
+        V = [(-b, -L_out), (b, -L_out), (b, 0), (a, height), (-a, height), (-b, 0)]
+        T = [outlet, wall, wall, inlet, wall, wall]
+    else:
+        V = [(-b, 0), (b, 0), (a, height), (-a, height)]
+        T = [outlet, wall, inlet, wall]
+    return _polydom(V, T, obstacles, round_radius)
+
+
+def y_junction(L_in, W, L_arm, angle_deg=60.0, obstacles=(), inlet='inlet', out1='outlet1', out2='outlet2',
+               wall='wall', round_radius=0.0):
+    """symmetric Y-bifurcation: inlet channel of width W along +x for x < 0, splitting at x = 0 into two arms
+    of width W at +-angle/2 from the x axis, each of length L_arm along its outer wall (vessel bifurcation,
+    microfluidic splitter). The crotch is a sharp re-entrant corner (fluid angle 360 - angle degrees)."""
+    h = math.radians(angle_deg)/2; w = W/2
+    d1 = np.array([math.cos(h), math.sin(h)]); n1 = np.array([-math.sin(h), math.cos(h)])
+    d2 = np.array([math.cos(h), -math.sin(h)]); n2 = np.array([math.sin(h), math.cos(h)])
+    o1, o2 = np.array([0.0, w]), np.array([0.0, -w])
+    i1 = o1 - W*n1                                     # inner wall of arm 1: i1 + t d1
+    t1 = -i1[1]/d1[1]
+    if t1 >= L_arm: raise ValueError("arms too short for this angle and width")
+    C = i1 + t1*d1                                     # crotch, on the axis
+    E1o, E1i = o1 + L_arm*d1, i1 + L_arm*d1
+    E2o, E2i = o2 + L_arm*d2, o2 + W*n2 + L_arm*d2
+    V = [(-L_in, -w), tuple(o2), tuple(E2o), tuple(E2i), tuple(C), tuple(E1i), tuple(E1o), tuple(o1), (-L_in, w)]
+    T = [wall, wall, out2, wall, wall, out1, wall, wall, inlet]
+    return _polydom(V, T, obstacles, round_radius)
+
+
+def triangular_cavity(base, height, apex_x=None, obstacles=(), lid='lid', wall='wall'):
+    """lid-driven triangular cavity: lid on top (y = height, from x = 0 to base), apex at (apex_x, 0)
+    (default: centred). The apex is a sharp corner with an infinite sequence of Moffatt eddies."""
+    ax = base/2 if apex_x is None else apex_x
+    V = [(ax, 0.0), (base, height), (0.0, height)]
+    return Domain(V, [wall, lid, wall], obstacles)
+
+
+def obstacle_array(length, height, nx, ny, radius, shape='circle', x0=0.0, inlet='inlet', outlet='outlet',
+                   wall='wall', obstacle='obstacle', stagger=False):
+    """channel with a regular (or staggered) array of nx x ny obstacles: cylinders, squares or triangles
+    (porous-medium cell, pin-fin array, filter)"""
+    y0 = -height/2
+    obs = []
+    for i in range(nx):
+        for j in range(ny):
+            cx = x0 + (i + 0.5)*length/nx
+            cy = y0 + (j + 0.5 + (0.5 if stagger and i % 2 else 0.0))*height/ny
+            if stagger and i % 2 and j == ny - 1: continue
+            if shape == 'circle': obs.append(circle((cx, cy), radius, obstacle))
+            elif shape == 'square': obs.append(square((cx, cy), 2*radius, obstacle))
+            elif shape == 'triangle': obs.append(triangle((cx, cy), 2*radius, obstacle))
+            else: raise ValueError("shape: 'circle', 'square' or 'triangle'")
+    return channel(length, height, x0, y0, inlet, outlet, wall, obs)
