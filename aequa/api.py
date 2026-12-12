@@ -49,7 +49,7 @@ class Result:
     def summary(self):
         S, g, law = self.solver, self.gapinfo, self.solver.law
         lam_c, beta_c = S.exponents()
-        L = ["AEQUA certificate (v0.3)",
+        L = ["AEQUA certificate (v0.4)",
              f"  law          : {law}   (growth p = {law.p:.3g}, conjugate p' = {law.pconj:.3g}, floor nu_* = {law.floor:.4g})",
              f"  inertia      : rho = {S.rho}",
              f"  [exact]      admissible for every weight (Lemma 3.1): div v = 0, v = v_D, div Airy(chi) = 0;"]

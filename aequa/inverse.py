@@ -36,10 +36,10 @@ class _TrainHBS(Law):
         self.p, self.floor, self.shear_thinning = base.p, base.floor, base.shear_thinning
         self.yield_stress, self._pr, self.name = base.yield_stress, base._pr, base.name + ' [training]'
     def params(self):
-        b = self.base
-        K = torch.exp(self.raw['K']) if 'K' in self.fit else torch.tensor(b.K, dtype=DT)
-        n = torch.sigmoid(self.raw['n']) if 'n' in self.fit else torch.tensor(b.n, dtype=DT)
-        ty = torch.exp(self.raw['tau_y']) if 'tau_y' in self.fit else torch.tensor(b.ty, dtype=DT)
+        b = self.base; dev = next(iter(self.raw.values())).device if self.raw else None
+        K = torch.exp(self.raw['K']) if 'K' in self.fit else torch.tensor(b.K, dtype=DT, device=dev)
+        n = torch.sigmoid(self.raw['n']) if 'n' in self.fit else torch.tensor(b.n, dtype=DT, device=dev)
+        ty = torch.exp(self.raw['tau_y']) if 'tau_y' in self.fit else torch.tensor(b.ty, dtype=DT, device=dev)
         return K, n, ty, b.ei
     def values(self):
         K, n, ty, ei = self.params()
@@ -138,7 +138,7 @@ def _cert_bound(res, law, rho):
 
 def inverse(domain, bcs, points, values, law0, fit=('tau_y', 'n'), side=None, delta=None, rho=0.0,
             iters=3000, polish_iters=1500, lbfgs=100, w_data=10.0, width=48, depth=4, batch=1536,
-            lr=3e-3, seed=0, verbose=True, warm_start=None):
+            lr=3e-3, seed=0, verbose=True, warm_start=None, device='auto'):
     """fit the parameters `fit` of a HerschelBulkleySolvent law to window-averaged velocity data,
     then certify the fitted model. points (N, 2) window centres, values (N, 2) measured velocities,
     side: window side (scalar or (N,)); default: equal-area windows covering the data region."""
@@ -153,16 +153,17 @@ def inverse(domain, bcs, points, values, law0, fit=('tau_y', 'n'), side=None, de
     if not domain.inside(Q[..., 0].ravel(), Q[..., 1].ravel()).all():
         raise ValueError("some measurement windows leave the fluid domain")
     domain.set_bc(bcs)
-    S = Solver(domain, law0, rho=rho, width=width, depth=depth, seed=seed, device='cpu')
+    S = Solver(domain, law0, rho=rho, width=width, depth=depth, seed=seed, device=device, precision='double')
+    dev = S.device
     if warm_start is not None:
         S.load_state_dict(warm_start.res.solver.state_dict() if isinstance(warm_start, InverseResult) else warm_start)
     raw = {}
-    if 'K' in fit: raw['K'] = torch.tensor(math.log(law0.K), dtype=DT, requires_grad=True)
-    if 'n' in fit: raw['n'] = torch.tensor(math.log(law0.n/(1 - law0.n + 1e-9)), dtype=DT, requires_grad=True)
-    if 'tau_y' in fit: raw['tau_y'] = torch.tensor(math.log(max(law0.ty, 1e-6)), dtype=DT, requires_grad=True)
+    if 'K' in fit: raw['K'] = torch.tensor(math.log(law0.K), dtype=DT, device=dev, requires_grad=True)
+    if 'n' in fit: raw['n'] = torch.tensor(math.log(law0.n/(1 - law0.n + 1e-9)), dtype=DT, device=dev, requires_grad=True)
+    if 'tau_y' in fit: raw['tau_y'] = torch.tensor(math.log(max(law0.ty, 1e-6)), dtype=DT, device=dev, requires_grad=True)
     tl = _TrainHBS(law0, raw, fit)
-    Qt = torch.tensor(Q.reshape(-1, 2), dtype=DT); wwt = torch.tensor(ww, dtype=DT)
-    Dt = torch.tensor(values, dtype=DT)
+    Qt = torch.tensor(Q.reshape(-1, 2), dtype=DT, device=dev); wwt = torch.tensor(ww, dtype=DT, device=dev)
+    Dt = torch.tensor(values, dtype=DT, device=dev)
     A = float(domain.area())
     scale = S.Ss*S.Us/S.Ls*A/S.Us**2          # gap units / (velocity^2)
 

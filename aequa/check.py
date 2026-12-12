@@ -57,15 +57,15 @@ class CheckResult:
 
 
 def check(domain, law, bcs, field, grad=None, rho=0.0, fit_iters=3000, dual_iters=3000, lbfgs=200,
-          width=48, depth=4, batch=None, lr=3e-3, seed=0, theta=True, verbose=True, fd_step=None):
+          width=48, depth=4, batch=None, lr=3e-3, seed=0, theta=True, verbose=True, fd_step=None, device='auto'):
     """certify an external velocity field.
     field(x, y) -> (u, v) numpy arrays; grad(x, y) -> (ux, uy, vx, vy) optional (else central differences).
     domain/law/bcs/rho as in aq.solve; bcs are the data of the flow problem the field claims to solve."""
     from .api import Result
     from .theta import theta_bound
     domain.set_bc(bcs)
-    S = Solver(domain, law, rho=rho, width=width, depth=depth, seed=seed, device='cpu')
-    if batch is None: batch = 1536
+    S = Solver(domain, law, rho=rho, width=width, depth=depth, seed=seed, device=device)
+    if batch is None: batch = 1536 if S.device.type == 'cpu' else 4096
     Lx = S.Ls
     h_fd = fd_step if fd_step is not None else 1e-5*Lx
 

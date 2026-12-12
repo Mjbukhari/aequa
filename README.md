@@ -7,7 +7,7 @@ A standard PINN gives you a velocity field and a loss value, but the loss value 
 1. **Exact physics layers.** The network outputs pass through fixed differential layers, so incompressibility, the boundary conditions and the momentum balance hold *exactly*, for every value of the weights. Nothing is penalised, so there are no penalty weights to tune.
 2. **The loss is the error.** Training minimises the primal-dual (duality) gap $G$. For Stokes flow, $G$ is *equal* to the energy error, so the number the network is trained on is the certified error, printed at the end.
 
-Version 0.3.1. License AGPL-3.0. Author: M. Javed Bukhari.
+Version 0.4.0.dev0 (branch `extend-library`; 0.3.1 on `main`). License AGPL-3.0. Author: M. Javed Bukhari.
 
 ---
 
@@ -19,6 +19,7 @@ Version 0.3.1. License AGPL-3.0. Author: M. Javed Bukhari.
 4. [Installation](#4-installation)
 5. [Quick start (one call)](#5-quick-start-one-call)
 6. [Examples you can run](#6-examples-you-can-run)
+   * [6A. New in 0.4: easy tools with guarantees](#6a-new-in-04-branch-extend-library-easy-tools-with-guarantees)
 7. [Fluids (rheology)](#7-fluids-rheology)
 8. [Geometries](#8-geometries)
 9. [Boundary conditions](#9-boundary-conditions)
@@ -272,6 +273,81 @@ Every boundary piece carries a tag; `aq.solve` asks for exactly one boundary con
 
 ---
 
+## 6A. New in 0.4 (branch `extend-library`): easy tools with guarantees
+
+Each tool is one call. Run them all at once with `python examples/quick_tour.py` (add `AEQUA_FAST=1` for a few-minute CPU run), or open `examples/kaggle_quick_tour.ipynb` on Kaggle with a GPU.
+
+### Inertia: certificates beyond the Stokes regime
+
+```python
+res = aq.solve(dom, aq.Newtonian(1.0), bcs, rho=2.0)
+print(res.summary())     # theta, and whichever bound applies
+```
+
+With $\rho > 0$ the summary now reports, besides the gap bound for $\theta < 1$:
+
+* the **hybrid bound** for $\theta < 2$: $\|\varepsilon(u - v)\| \le \|r\| / (\nu_*(2 - \theta))$, with $r = |m - S(\varepsilon(v))|$ the constitutive residual;
+* an **Oseen inf-sup estimate** $\sigma$ and the **Kantorovich test** $4\rho\, c_b \|r\| < \sigma^2$ for any $\theta$ (Newtonian). $\sigma$ is estimated by a Galerkin eigenvalue, not yet bounded rigorously, and the summary says so.
+
+### `aq.check`: certify a velocity field from anywhere
+
+You have a velocity field from CFD, PIV, another PINN or a paper. `aq.check` gives a guaranteed bound on its distance to the true solution:
+
+```python
+def my_field(x, y):                 # numpy in, numpy out; e.g. interpolated from a CFD export
+    return u(x, y), v(x, y)
+
+out = aq.check(dom, law, bcs, my_field)
+print(out.summary())                # ||eps(u_true - field)|| <= B_d
+heat = out.error_map(X, Y)          # where the field (or its stress) is wrong
+```
+
+How it works: an exactly admissible network $v$ is fitted to your field, its stress partner is trained on the gap, and
+$\|\varepsilon(u - d)\| \le B_v + D$ with $B_v$ the certified error of $v$ and $D = \|\varepsilon(v - d)\|$ computed by quadrature. Your field does not need to be divergence free or to satisfy the boundary conditions exactly; whatever it gets wrong shows up in the bound.
+
+### Corners: what every vertex means, on any geometry
+
+```python
+aq.corner_report(dom, law)
+```
+
+prints every vertex (straight-straight, straight-curve, curve-curve), its opening angle, the Stokes exponent $z$ (velocity $\sim r^{z}$, stress $\sim r^{z-1}$), whether the stress is singular, whether there are Moffatt eddies, and whether the corner clears the law's integrability floor. Lower level: `aq.wedge_exponents(omega, ('noslip', 'slip'))` for any opening and wall type (no-slip, or slip / symmetry line / free surface).
+
+To remove a singular corner, round it: every polygon builder accepts `round_radius`, and `aq.rounded_polygon_loop(vertices, tags, radius, which)` fillets any vertex set (`'reentrant'`, `'all'`, a list, or `{vertex: radius}`).
+
+### More geometries
+
+| call | shape |
+|---|---|
+| `aq.contraction_rounded(L_up, H_up, L_dn, H_dn, radius)` | 4:1 (or any) contraction with rounded lip corners |
+| `aq.forward_step(L_up, H, L_dn, h_step)` | forward-facing step |
+| `aq.stenosis(L_up, H, L_throat, h_throat, L_dn, round_radius=0)` | abrupt contraction-expansion |
+| `aq.smooth_stenosis(length, H, depth, width)` | Gaussian constriction, no corners |
+| `aq.bend(L_in, L_out, W, inner_radius=0, outer_radius=0)` | 90-degree bend |
+| `aq.hopper(W_top, W_out, height, L_out=0)` | hopper, silo, wedge die |
+| `aq.y_junction(L_in, W, L_arm, angle_deg)` | symmetric bifurcation |
+| `aq.triangular_cavity(base, height)` | lid-driven triangular cavity |
+| `aq.obstacle_array(length, height, nx, ny, radius, shape, stagger)` | arrays of cylinders, squares or triangles |
+| `aq.polygon_domain(vertices, tags, round_radius=0)` | any polygon |
+
+### New law: Herschel-Bulkley with a solvent viscosity
+
+`aq.HerschelBulkleySolvent(K, n, tau_y, eta_inf)`: $\tau = \tau_y + K\dot\gamma^{n} + \eta_\infty\dot\gamma$. The solvent term gives a viscosity floor $\nu_* = \eta_\infty$, so yield-stress fluids such as Carbopol get the unconditional certificates (no strain tube).
+
+### Inverse problems (experimental)
+
+```python
+inv = aq.inverse(dom, bcs, points, velocities, start_law, fit=('tau_y', 'n'), delta=noise_level)
+print(inv.summary())
+rows = aq.inverse_scan(dom, bcs, points, velocities, law_of, grid, delta=noise_level)
+```
+
+Fits rheological parameters to window-averaged velocity data, then certifies the fitted model: the model's own misfit lies in $[M(v) - C_F B_v,\; M(v) + C_F B_v]$. If the lower end exceeds the noise level, the model (or the data) is **proven** wrong. `inverse_scan` does this over a parameter grid.
+
+Status: the networks separate a wrong yield stress from the right one clearly (misfit 0.056 vs 0.005 in `benchmarks/b4_inverse_design.py`), but at present training budgets the certified interval is about ten times too wide to prove it. A goal-oriented bound (error in the data windows only, quadratic in the gap) is being worked out.
+
+---
+
 ## 7. Fluids (rheology)
 
 All laws are convex, written through a potential $F(\dot\gamma)$ with flow curve $\tau = F'(\dot\gamma)$.
@@ -405,11 +481,19 @@ The suite checks the identity $G = E + E^*$ against exact solutions for 8 laws (
 
 ## 14. Roadmap
 
-* numerical bound in the regime $1 \le \theta < 2$ (needs the residual $|m - S(\varepsilon(v))|$) and the $\theta \ge 2$ check
+* rigorous (not estimated) Oseen inf-sup constant for the $\theta \ge 2$ check
+* goal-oriented certified misfit for inverse problems
 * interval-arithmetic verification of $G$ and $\theta$
 * certified pressure drop with inertia (the Stokes case is already certified)
 * outflow (traction) and periodic boundaries in the one-call API
 * moving boundaries, 3D, GPU batching
+
+### Changes in 0.4 (in progress, branch `extend-library`)
+
+* Inertial certificates beyond $\theta < 1$ (hybrid bound, Oseen inf-sup estimate, Kantorovich test)
+* `aq.check` for external velocity fields; corner toolkit (`aq.corner_report`, `aq.wedge_exponents`, fillets)
+* nine new geometries; `HerschelBulkleySolvent`; experimental `aq.inverse`
+* `examples/quick_tour.py` and `examples/kaggle_quick_tour.ipynb`
 
 ### Changes in 0.3.1
 
