@@ -219,6 +219,26 @@ class HerschelBulkley(Law):
     def nu0_is_conditional(self):
         return self.n < 1.0
 
+class HerschelBulkleySolvent(Law):
+    """tau = tau_y + K gd^n + eta_inf gd  (Herschel-Bulkley with a solvent viscosity, 0 < n <= 1).
+    The solvent term gives the floor nu_* = eta_inf > 0, so every certificate that needs a floor
+    (Thm 6.1, Thm 9.1, Thm A1) applies without a strain tube. F* is the guaranteed upper bound of
+    Lemma 2.3 (no closed form)."""
+    def __init__(self, K, n, tau_y, eta_inf):
+        if not (0 < n <= 1): raise ValueError("HerschelBulkleySolvent needs 0 < n <= 1")
+        if eta_inf <= 0: raise ValueError("eta_inf must be > 0 (use HerschelBulkley otherwise)")
+        self.K, self.n, self.ty, self.ei = K, n, tau_y, eta_inf
+        self.yield_stress = tau_y; self.p = 2.0; self.floor = float(eta_inf); self.shear_thinning = True
+        self._pr = (1.0, 2.0)
+        self.name = f'HerschelBulkleySolvent(K={K}, n={n}, tau_y={tau_y}, eta_inf={eta_inf})'
+    def F(self, g):
+        return self.ty*g + self.K*g**(self.n + 1)/(self.n + 1) + 0.5*self.ei*g*g
+    def dF(self, g):
+        return self.ty + self.K*g.clamp_min(0)**self.n + self.ei*g
+    def d2F(self, g):
+        return self.K*self.n*g.clamp_min(1e-300)**(self.n - 1) + self.ei
+
+
 def PowerLaw(K, n):
     L = HerschelBulkley(K, n, 0.0); L.name = f'PowerLaw(K={K}, n={n})'; return L
 def Bingham(mu_p, tau_y):

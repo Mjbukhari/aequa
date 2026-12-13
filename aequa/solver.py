@@ -206,7 +206,8 @@ class Solver(nn.Module):
         v1, v2 = g[:, 1], -g[:, 0]
         a = gx[:, 1]                                  # eps11 = psi_xy
         b = 0.5*(gy[:, 1] - gx[:, 0])                 # eps12 = (psi_yy - psi_xx)/2
-        out = dict(u=v1, v=v2, e11=a, e12=b, psi=psi)
+        out = dict(u=v1, v=v2, e11=a, e12=b, psi=psi,
+                   ux=gy[:, 0], uy=gy[:, 1], vx=-gx[:, 0], vy=-gx[:, 1])
         if smooth > 0:                                # training only; shear-rate unit U/L
             se = smooth*self.Us/self.Ls
             gd = 2*(torch.sqrt(a*a + b*b + se**2) - se)
@@ -226,13 +227,25 @@ class Solver(nn.Module):
         c1 = d1(chi, X); cxx = d1(c1[:, 0], X); cyy = d1(c1[:, 1], X)
         m11 = 0.5*(cyy[:, 1] - cxx[:, 0]) + self.rho*0.5*(v1*v1 - v2*v2)
         m12 = -cxx[:, 1] + self.rho*v1*v2
+        # coupled models (aequa.coupled): a known extra stress tau_e (polymer stress) is carried by the
+        # equilibrated stress m, so the solvent part is m - tau_e; a pointwise viscosity factor a(x) > 0
+        # scales the law: F_a = a F, F_a*(t) = a F*(t/a). Both are frozen fields while the flow is trained.
+        ms11, ms12 = m11, m12
+        if getattr(self, 'extra_stress', None) is not None:
+            t11, t12 = self.extra_stress(X)
+            ms11, ms12 = m11 - t11, m12 - t12
         if smooth > 0:
-            tm = torch.sqrt(m11*m11 + m12*m12 + (smooth*self.Ss)**2) - smooth*self.Ss
+            tm = torch.sqrt(ms11*ms11 + ms12*ms12 + (smooth*self.Ss)**2) - smooth*self.Ss
         else:
-            tm = torch.sqrt(m11*m11 + m12*m12)
-        gap = self.law.F(gd) + self.law.Fstar(tm) - 2*(a*m11 + b*m12)
+            tm = torch.sqrt(ms11*ms11 + ms12*ms12)
+        if getattr(self, 'visc_factor', None) is not None:
+            af = self.visc_factor(X)
+            gap = af*self.law.F(gd) + af*self.law.Fstar(tm/af) - 2*(a*ms11 + b*ms12)
+            out['visc'] = af
+        else:
+            gap = self.law.F(gd) + self.law.Fstar(tm) - 2*(a*ms11 + b*ms12)
         # pressure (up to a constant): p = -tr(Airy chi + rho v(x)v)/2
-        out.update(m11=m11, m12=m12, taum=tm, gap=gap,
+        out.update(m11=m11, m12=m12, ms11=ms11, ms12=ms12, taum=tm, gap=gap,
                    p=-0.5*(cxx[:, 0] + cyy[:, 1]) - 0.5*self.rho*(v1*v1 + v2*v2))
         return out
 
@@ -302,20 +315,45 @@ class Solver(nn.Module):
         return self._band_areas[key]
 
     # ---------------------------------------------------------------- training
-    def train(self, iters=3000, n=2048, lr=2e-3, verbose=200, lbfgs=0, lbfgs_points=None):
+    # parameter groups: the primal (velocity) and dual (stress) halves of the network pair
+    PRIMAL_KEYS = ('net_psi', 'loc_psi', 'corner_psi', 'corner_lam', 'holes')
+    DUAL_KEYS = ('net_chi', 'loc_chi', 'poly', 'michell', 'corner_chi', 'corner_beta')
+
+    def param_group(self, which):
+        """'primal', 'dual' or 'all': the parameters of the velocity half, the stress half, or both
+        (plus any extra modules registered by extensions under self.extra)"""
+        if which == 'all': return list(self.parameters())
+        keys = self.PRIMAL_KEYS if which == 'primal' else self.DUAL_KEYS
+        return [p for name, p in self.named_parameters() if name.split('.')[0] in keys]
+
+    def loss_terms(self, X, w, f):
+        """training objective: the gap, plus any extra terms registered in self.extra_losses
+        (callables (solver, X, w, fields) -> scalar; e.g. a data misfit for inverse problems).
+        Extra terms change only the training objective, never the certificate."""
+        loss = (w*f['gap']).sum() if 'gap' in f else 0.0
+        for fn in getattr(self, 'extra_losses', ()):
+            loss = loss + fn(self, X, w, f)
+        return loss
+
+    def train(self, iters=3000, n=2048, lr=2e-3, verbose=200, lbfgs=0, lbfgs_points=None, params='all',
+              need_dual=True):
         """Adam on fresh samples, then (optionally) L-BFGS on one fixed sample set of lbfgs_points
         points (default 8n). Runs on self.device in self.train_dtype; the parameters are returned to
         float64 at the end, so everything after training (certificate, evaluation) is float64.
-        A step whose loss or gradient is not finite is skipped (counted in self.skipped_steps)."""
+        A step whose loss or gradient is not finite is skipped (counted in self.skipped_steps).
+        params: 'all', 'primal', 'dual' or an explicit list (the others are left unchanged).
+        need_dual: False trains on the extra losses alone (velocity fitting, no stress evaluated)."""
         self._place(self.train_dtype)
-        params = list(self.parameters())
+        params = self.param_group(params) if isinstance(params, str) else list(params)
+        if iters <= 0 and not lbfgs:
+            self._place(DT); return self
         opt = torch.optim.Adam(params, lr=lr)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters, eta_min=lr*0.02)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, max(iters, 1), eta_min=lr*0.02)
         t0 = time.time()
         for it in range(iters):
             X, w = self.sample(n); X.requires_grad_(True)
-            f = self.fields(X, smooth=self.smooth)
-            loss = (w*f['gap']).sum()
+            f = self.fields(X, smooth=self.smooth, need_dual=need_dual)
+            loss = self.loss_terms(X, w, f)
             opt.zero_grad(set_to_none=True); loss.backward()
             gnorm = torch.nn.utils.clip_grad_norm_(params, float('inf'))
             lv, gv = torch.stack([loss.detach(), gnorm.detach().to(loss.dtype)]).tolist()   # one device sync
@@ -331,7 +369,9 @@ class Solver(nn.Module):
             opt2 = torch.optim.LBFGS(params, lr=0.5, max_iter=lbfgs, history_size=50,
                                      line_search_fn='strong_wolfe')
             def closure():
-                opt2.zero_grad(); l = (wL*self.fields(X, smooth=self.smooth)['gap']).sum(); l.backward(); return l
+                opt2.zero_grad()
+                l = self.loss_terms(X, wL, self.fields(X, smooth=self.smooth, need_dual=need_dual)); l.backward()
+                return l
             opt2.step(closure)
             if verbose:
                 print(f"  L-BFGS: gap(MC, fixed set) {float(closure().detach()):.4e}   [{time.time()-t0:.0f}s]", flush=True)
@@ -383,7 +423,7 @@ class Solver(nn.Module):
         if chunk is None: chunk = 8192 if self.device.type == 'cuda' else 4096
         P = np.asarray(P, float)
         out = {k: [] for k in keys}
-        need_dual = any(k in ('gap', 'm11', 'm12', 'taum', 'p') for k in keys)
+        need_dual = any(k in ('gap', 'm11', 'm12', 'ms11', 'ms12', 'taum', 'p', 'visc') for k in keys)
         for i in range(0, len(P), chunk):
             X = self._points(P[i:i + chunk], requires_grad=True)
             f = self.fields(X, smooth=0.0, need_dual=need_dual)
@@ -400,13 +440,14 @@ class Solver(nn.Module):
         res = {}
         for hh, ng, tag in ((h, 24, 'fine'), (2*h, 12, 'coarse')):
             R = self.rule(hh, ng)
-            f = self.evaluate(R.P, keys=('gap', 'gdot'))
+            vk = ('gap', 'gdot', 'visc') if getattr(self, 'visc_factor', None) is not None else ('gap', 'gdot')
+            f = self.evaluate(R.P, keys=vk)
             gap = f['gap']
             if not np.all(np.isfinite(gap)):
                 raise ValueError("the gap density is +inf somewhere (the network stress exceeds the "
                                  "saturation stress of the law): G = +inf, no certificate")
             Ig = R.integrate(gap, kth)
-            Fv = self.law.F(torch.tensor(f['gdot'])).numpy()
+            Fv = self.law.F(torch.tensor(f['gdot'])).numpy()*(f['visc'] if 'visc' in f else 1.0)
             Id = R.integrate(Fv, kth)
             if not hasattr(self, '_gd_cache'): self._gd_cache = {}
             self._gd_cache[tag] = (R, f['gdot'])
