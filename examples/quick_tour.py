@@ -71,14 +71,4 @@ for name, d in shapes.items():
     rows = aq.corner_report(d, law, verbose=False)
     print(f"  {name:18s} area {d.area():7.3f}   corners {len(rows):2d}   singular {sum(r['singular'] for r in rows)}")
 
-# 6. Inverse problem (experimental) ----------------------------------------------------------
-step("6. aq.inverse (experimental): fit the yield stress to velocity data")
-xs, ys = np.meshgrid(np.linspace(0.8, 3.2, 4), np.linspace(-0.75, 0.75, 6), indexing='ij')
-pts = np.c_[xs.ravel(), ys.ravel()]
-data = np.c_[inflow(pts[:, 0], pts[:, 1]), 0*pts[:, 0]]       # here: the developed profile itself
-start = aq.HerschelBulkleySolvent(1.0, 0.5, 0.1, 0.1)
-inv = aq.inverse(dom, bcs, pts, data, start, fit=('tau_y',), side=0.2, delta=0.02,
-                 iters=IT, polish_iters=IT//2, lbfgs=LB, verbose=False, **NET)
-print(inv.summary())
-print("\n(the certified misfit interval is still wide at this budget; see README, section on inverse problems)")
 print(f"\nDone in {time.time() - t_start:.0f}s")

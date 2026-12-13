@@ -7,7 +7,7 @@ A standard PINN gives you a velocity field and a loss value, but the loss value 
 1. **Exact physics layers.** The network outputs pass through fixed differential layers, so incompressibility, the boundary conditions and the momentum balance hold *exactly*, for every value of the weights. Nothing is penalised, so there are no penalty weights to tune.
 2. **The loss is the error.** Training minimises the primal-dual (duality) gap $G$. For Stokes flow, $G$ is *equal* to the energy error, so the number the network is trained on is the certified error, printed at the end.
 
-Version 0.4.0.dev0 (branch `extend-library`; 0.3.1 on `main`). License AGPL-3.0. Author: M. Javed Bukhari.
+Version 0.4.0. License AGPL-3.0. Author: M. Javed Bukhari.
 
 ---
 
@@ -19,7 +19,7 @@ Version 0.4.0.dev0 (branch `extend-library`; 0.3.1 on `main`). License AGPL-3.0.
 4. [Installation](#4-installation)
 5. [Quick start (one call)](#5-quick-start-one-call)
 6. [Examples you can run](#6-examples-you-can-run)
-   * [6A. New in 0.4: easy tools with guarantees](#6a-new-in-04-branch-extend-library-easy-tools-with-guarantees)
+   * [6A. New in 0.4: easy tools with guarantees](#6a-new-in-04-easy-tools-with-guarantees)
 7. [Fluids (rheology)](#7-fluids-rheology)
 8. [Geometries](#8-geometries)
 9. [Boundary conditions](#9-boundary-conditions)
@@ -273,7 +273,7 @@ Every boundary piece carries a tag; `aq.solve` asks for exactly one boundary con
 
 ---
 
-## 6A. New in 0.4 (branch `extend-library`): easy tools with guarantees
+## 6A. New in 0.4: easy tools with guarantees
 
 Each tool is one call. Run them all at once with `python examples/quick_tour.py` (add `AEQUA_FAST=1` for a few-minute CPU run), or open `examples/kaggle_quick_tour.ipynb` on Kaggle with a GPU.
 
@@ -363,18 +363,6 @@ What each certificate needs and says:
 | `FENEP` | **tube**: every solution with $\lvert A - A_h\rvert \le \delta$ pointwise is within the bounds | relaxation beats stretching: $(1 - \sqrt2 L_f\lvert A_h\rvert_\infty)/\mathrm{Wi} > 2\sup\lvert\nabla v\rvert$ |
 
 Couplings in `Heat` go through integral norms only: Repin's majorant for the temperature, Ladyzhenskaya ($L^4$), and the Dirichlet Green function in $L^2$ and $L^4$ for the $L^1$ part of the heating source. `Thixotropy` and `FENEP` use suprema of the network fields [sampled], taken outside discs of radius $10^{-3}L$ around the vertices. Inside the discs, integrals and pointwise bounds are used instead. Exact-solution checks: `benchmarks/b5_coupled_exact.py`.
-
-### Inverse problems (experimental)
-
-```python
-inv = aq.inverse(dom, bcs, points, velocities, start_law, fit=('tau_y', 'n'), delta=noise_level)
-print(inv.summary())
-rows = aq.inverse_scan(dom, bcs, points, velocities, law_of, grid, delta=noise_level)
-```
-
-Fits rheological parameters to window-averaged velocity data, then certifies the fitted model: the model's own misfit lies in $[M(v) - C_F B_v,\; M(v) + C_F B_v]$. If the lower end exceeds the noise level, the model (or the data) is **proven** wrong. `inverse_scan` does this over a parameter grid.
-
-Status: the networks separate a wrong yield stress from the right one clearly (misfit 0.056 vs 0.005 in `benchmarks/b4_inverse_design.py`), but at present training budgets the certified interval is about ten times too wide to prove it. A goal-oriented bound (error in the data windows only, quadratic in the gap) is being worked out.
 
 ---
 
@@ -512,17 +500,17 @@ The suite checks the identity $G = E + E^*$ against exact solutions for 8 laws (
 ## 14. Roadmap
 
 * rigorous (not estimated) Oseen inf-sup constant for the $\theta \ge 2$ check
-* goal-oriented certified misfit for inverse problems
+* inverse problems with certified data alarms (in progress on branch `extend-library`)
 * interval-arithmetic verification of $G$ and $\theta$
 * certified pressure drop with inertia (the Stokes case is already certified)
 * outflow (traction) and periodic boundaries in the one-call API
 * moving boundaries, 3D, GPU batching
 
-### Changes in 0.4 (in progress, branch `extend-library`)
+### Changes in 0.4
 
 * Inertial certificates beyond $\theta < 1$ (hybrid bound, Oseen inf-sup estimate, Kantorovich test)
 * `aq.check` for external velocity fields; corner toolkit (`aq.corner_report`, `aq.wedge_exponents`, fillets)
-* nine new geometries; `HerschelBulkleySolvent`; experimental `aq.inverse`
+* nine new geometries; `HerschelBulkleySolvent`
 * coupled models with certificates: `aq.Heat` (viscous heating, Arrhenius viscosity), `aq.Thixotropy` (Moore), `aq.FENEP`
 * `examples/quick_tour.py` and `examples/kaggle_quick_tour.ipynb`
 
