@@ -206,7 +206,8 @@ class Solver(nn.Module):
         v1, v2 = g[:, 1], -g[:, 0]
         a = gx[:, 1]                                  # eps11 = psi_xy
         b = 0.5*(gy[:, 1] - gx[:, 0])                 # eps12 = (psi_yy - psi_xx)/2
-        out = dict(u=v1, v=v2, e11=a, e12=b, psi=psi)
+        out = dict(u=v1, v=v2, e11=a, e12=b, psi=psi,
+                   ux=gy[:, 0], uy=gy[:, 1], vx=-gx[:, 0], vy=-gx[:, 1])
         if smooth > 0:                                # training only; shear-rate unit U/L
             se = smooth*self.Us/self.Ls
             gd = 2*(torch.sqrt(a*a + b*b + se**2) - se)
@@ -226,13 +227,25 @@ class Solver(nn.Module):
         c1 = d1(chi, X); cxx = d1(c1[:, 0], X); cyy = d1(c1[:, 1], X)
         m11 = 0.5*(cyy[:, 1] - cxx[:, 0]) + self.rho*0.5*(v1*v1 - v2*v2)
         m12 = -cxx[:, 1] + self.rho*v1*v2
+        # coupled models (aequa.coupled): a known extra stress tau_e (polymer stress) is carried by the
+        # equilibrated stress m, so the solvent part is m - tau_e; a pointwise viscosity factor a(x) > 0
+        # scales the law: F_a = a F, F_a*(t) = a F*(t/a). Both are frozen fields while the flow is trained.
+        ms11, ms12 = m11, m12
+        if getattr(self, 'extra_stress', None) is not None:
+            t11, t12 = self.extra_stress(X)
+            ms11, ms12 = m11 - t11, m12 - t12
         if smooth > 0:
-            tm = torch.sqrt(m11*m11 + m12*m12 + (smooth*self.Ss)**2) - smooth*self.Ss
+            tm = torch.sqrt(ms11*ms11 + ms12*ms12 + (smooth*self.Ss)**2) - smooth*self.Ss
         else:
-            tm = torch.sqrt(m11*m11 + m12*m12)
-        gap = self.law.F(gd) + self.law.Fstar(tm) - 2*(a*m11 + b*m12)
+            tm = torch.sqrt(ms11*ms11 + ms12*ms12)
+        if getattr(self, 'visc_factor', None) is not None:
+            af = self.visc_factor(X)
+            gap = af*self.law.F(gd) + af*self.law.Fstar(tm/af) - 2*(a*ms11 + b*ms12)
+            out['visc'] = af
+        else:
+            gap = self.law.F(gd) + self.law.Fstar(tm) - 2*(a*ms11 + b*ms12)
         # pressure (up to a constant): p = -tr(Airy chi + rho v(x)v)/2
-        out.update(m11=m11, m12=m12, taum=tm, gap=gap,
+        out.update(m11=m11, m12=m12, ms11=ms11, ms12=ms12, taum=tm, gap=gap,
                    p=-0.5*(cxx[:, 0] + cyy[:, 1]) - 0.5*self.rho*(v1*v1 + v2*v2))
         return out
 
@@ -410,7 +423,7 @@ class Solver(nn.Module):
         if chunk is None: chunk = 8192 if self.device.type == 'cuda' else 4096
         P = np.asarray(P, float)
         out = {k: [] for k in keys}
-        need_dual = any(k in ('gap', 'm11', 'm12', 'taum', 'p') for k in keys)
+        need_dual = any(k in ('gap', 'm11', 'm12', 'ms11', 'ms12', 'taum', 'p', 'visc') for k in keys)
         for i in range(0, len(P), chunk):
             X = self._points(P[i:i + chunk], requires_grad=True)
             f = self.fields(X, smooth=0.0, need_dual=need_dual)
@@ -427,13 +440,14 @@ class Solver(nn.Module):
         res = {}
         for hh, ng, tag in ((h, 24, 'fine'), (2*h, 12, 'coarse')):
             R = self.rule(hh, ng)
-            f = self.evaluate(R.P, keys=('gap', 'gdot'))
+            vk = ('gap', 'gdot', 'visc') if getattr(self, 'visc_factor', None) is not None else ('gap', 'gdot')
+            f = self.evaluate(R.P, keys=vk)
             gap = f['gap']
             if not np.all(np.isfinite(gap)):
                 raise ValueError("the gap density is +inf somewhere (the network stress exceeds the "
                                  "saturation stress of the law): G = +inf, no certificate")
             Ig = R.integrate(gap, kth)
-            Fv = self.law.F(torch.tensor(f['gdot'])).numpy()
+            Fv = self.law.F(torch.tensor(f['gdot'])).numpy()*(f['visc'] if 'visc' in f else 1.0)
             Id = R.integrate(Fv, kth)
             if not hasattr(self, '_gd_cache'): self._gd_cache = {}
             self._gd_cache[tag] = (R, f['gdot'])

@@ -334,6 +334,36 @@ To remove a singular corner, round it: every polygon builder accepts `round_radi
 
 `aq.HerschelBulkleySolvent(K, n, tau_y, eta_inf)`: $\tau = \tau_y + K\dot\gamma^{n} + \eta_\infty\dot\gamma$. The solvent term gives a viscosity floor $\nu_* = \eta_\infty$, so yield-stress fluids such as Carbopol get the unconditional certificates (no strain tube).
 
+### Coupled models: heat, thixotropy, FENE-P (new, `aequa.coupled`)
+
+Each model trains the flow pair $(v, m)$ and a second network for the extra field (temperature $T_h$, structure $\lambda_h$, conformation $A_h$), alternating, and then certifies both together. The pattern is
+
+$$2a_{\min}\nu_*\,\|\varepsilon(u-v)\| \le \|r_h\| + (\text{coupling})\,\|c - c_h\|,\qquad \|c - c_h\| \le (\text{residual bound}) + (\text{coupling})\,\|\varepsilon(u-v)\|,$$
+
+with $r_h = m_s - a(c_h)S(\varepsilon(v))$ the computable constitutive residual. If the loop gain is $< 1$ the two inequalities give the bounds; otherwise the summary says no bound.
+
+```python
+# viscous heating, viscosity falling with temperature (Nahme problem)
+m = aq.Heat(dom, aq.Newtonian(1.0), bcs, T_lift, k=2.0, viscosity=aq.Arrhenius(beta=1.0, T0=0.0, a_inf=0.7))
+m.train(rounds=3); print(m.certify())
+
+# Moore thixotropy: eta = eta_inf + eta_s * lambda,  u.grad(lambda) = k_a(1 - lambda) - k_b gd lambda
+m = aq.Thixotropy(dom, bcs, eta_inf=1.0, eta_s=0.3, k_a=5.0, k_b=2.5, lambda_lift=lam_in)
+
+# FENE-P (2D), certified inside a tube |A - A_h| <= delta
+m = aq.FENEP(dom, bcs, eta_s=1.0, eta_p=0.1, Wi=0.1, b=50.0, A_lift=A_in, delta=0.3)
+```
+
+What each certificate needs and says:
+
+| model | statement | assumptions |
+|---|---|---|
+| `Heat` | one-way ($a \equiv 1$): every solution within the bounds. Two-way: every solution is either within the bounds or at least $A_+$ away | law with a floor and a Lipschitz stress; Dirichlet temperature on the whole boundary; $T \ge \min T_D$ (maximum principle) |
+| `Thixotropy` | every solution within the bounds | inflow boundary listed; $u\cdot n \ge 0$ elsewhere (checked on the data); $0 \le \lambda \le 1$ (maximum principle) |
+| `FENEP` | **tube**: every solution with $\lvert A - A_h\rvert \le \delta$ pointwise is within the bounds | relaxation beats stretching: $(1 - \sqrt2 L_f\lvert A_h\rvert_\infty)/\mathrm{Wi} > 2\sup\lvert\nabla v\rvert$ |
+
+Couplings in `Heat` go through integral norms only: Repin's majorant for the temperature, Ladyzhenskaya ($L^4$), and the Dirichlet Green function in $L^2$ and $L^4$ for the $L^1$ part of the heating source. `Thixotropy` and `FENEP` use suprema of the network fields [sampled], taken outside discs of radius $10^{-3}L$ around the vertices. Inside the discs, integrals and pointwise bounds are used instead. Exact-solution checks: `benchmarks/b5_coupled_exact.py`.
+
 ### Inverse problems (experimental)
 
 ```python
@@ -493,6 +523,7 @@ The suite checks the identity $G = E + E^*$ against exact solutions for 8 laws (
 * Inertial certificates beyond $\theta < 1$ (hybrid bound, Oseen inf-sup estimate, Kantorovich test)
 * `aq.check` for external velocity fields; corner toolkit (`aq.corner_report`, `aq.wedge_exponents`, fillets)
 * nine new geometries; `HerschelBulkleySolvent`; experimental `aq.inverse`
+* coupled models with certificates: `aq.Heat` (viscous heating, Arrhenius viscosity), `aq.Thixotropy` (Moore), `aq.FENEP`
 * `examples/quick_tour.py` and `examples/kaggle_quick_tour.ipynb`
 
 ### Changes in 0.3.1
