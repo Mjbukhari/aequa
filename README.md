@@ -7,7 +7,7 @@ A standard PINN gives you a velocity field and a loss value, but the loss value 
 1. **Exact physics layers.** The network outputs pass through fixed differential layers, so incompressibility, the boundary conditions and the momentum balance hold *exactly*, for every value of the weights. Nothing is penalised, so there are no penalty weights to tune.
 2. **The loss is the error.** Training minimises the primal-dual (duality) gap $G$. For Stokes flow, $G$ is *equal* to the energy error, so the number the network is trained on is the certified error, printed at the end.
 
-Version 0.4.0. License AGPL-3.0. Author: M. Javed Bukhari.
+Version 0.4.1. License AGPL-3.0. Author: M. Javed Bukhari.
 
 ---
 
@@ -315,6 +315,26 @@ prints every vertex (straight-straight, straight-curve, curve-curve), its openin
 
 To remove a singular corner, round it: every polygon builder accepts `round_radius`, and `aq.rounded_polygon_loop(vertices, tags, radius, which)` fillets any vertex set (`'reentrant'`, `'all'`, a list, or `{vertex: radius}`).
 
+### `aq.data_alarm`: prove that data and a model disagree (Newtonian)
+
+You have velocity measurements (PIV, a CFD export, a colleague's simulation) as averages over small windows, and a model: geometry, boundary data, viscosity. `aq.data_alarm` gives a **guaranteed lower bound** on how badly the *true* solution of the model misfits the data:
+
+```python
+alarm = aq.data_alarm(dom, aq.Newtonian(mu), bcs, window_centres, measured_velocities, side=0.2, delta=noise_level)
+print(alarm.summary())    # "ALARM: data and model are proven inconsistent"  or  "no alarm"
+```
+
+How it works:
+* Let $M(w) = \big(\sum_i A_i\,\lvert\bar w_i - d_i\rvert^2\big)^{1/2}$ be the misfit, and let $s_i = (\bar v_i - d_i)/M(v)$.
+* Cauchy–Schwarz gives $M(u) \ge L(u) = \sum_i A_i(\bar u_i - d_i)\cdot s_i$.
+* An adjoint Stokes pair $(z_h, n_h)$, with gap $G_z$, is driven by the window source. Its particular stress is built in closed form from the logarithmic potential of each window.
+* Together these give the second-order bound
+$$M(u) \;\ge\; M(v) + (m - 2\mu\varepsilon(v),\, \varepsilon(z_h)) - 2\sqrt{G_v\,G_z}.$$
+
+If this exceeds the noise level, the data (or the model) are proven wrong. On Poiseuille flow (`benchmarks/b6_data_alarm.py`), clean data give no alarm. A 5% corruption in a few windows, and a model with a 5% wrong inflow, are both proven inconsistent; the certified lower bounds reach 93% and 95% of the true misfit.
+
+`aq.inverse` and `aq.inverse_scan` (fitting non-Newtonian parameters such as $\tau_y$, $n$) are **experimental**. They run, but their certified intervals are first order and still too wide to decide.
+
 ### More geometries
 
 | call | shape |
@@ -500,7 +520,7 @@ The suite checks the identity $G = E + E^*$ against exact solutions for 8 laws (
 ## 14. Roadmap
 
 * rigorous (not estimated) Oseen inf-sup constant for the $\theta \ge 2$ check
-* inverse problems with certified data alarms (in progress on branch `extend-library`)
+* certified parameter recovery for non-Newtonian laws (value-function bound); `aq.data_alarm` for non-Newtonian laws
 * interval-arithmetic verification of $G$ and $\theta$
 * certified pressure drop with inertia (the Stokes case is already certified)
 * outflow (traction) and periodic boundaries in the one-call API
@@ -513,6 +533,7 @@ The suite checks the identity $G = E + E^*$ against exact solutions for 8 laws (
 * nine new geometries; `HerschelBulkleySolvent`
 * coupled models with certificates: `aq.Heat` (viscous heating, Arrhenius viscosity), `aq.Thixotropy` (Moore), `aq.FENEP`
 * `examples/quick_tour.py` and `examples/kaggle_quick_tour.ipynb`
+* 0.4.1: `aq.data_alarm` (certified data/model consistency test, Newtonian); experimental `aq.inverse`, `aq.inverse_scan`
 
 ### Changes in 0.3.1
 
