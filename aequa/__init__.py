@@ -15,7 +15,7 @@ from .theta import theta_bound
 from .api import solve, Result
 from .inertia import certify_inertia, continuation, oseen_infsup, residual_norm
 from .check import check, CheckResult
-from .inverse import inverse, inverse_scan, misfit
+from .inverse import inverse, inverse_scan, misfit, data_alarm
 from .coupled import Heat, Thixotropy, FENEP, Arrhenius, ConstantViscosity
 
 __version__ = "0.4.0.dev0"
